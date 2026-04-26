@@ -1,73 +1,90 @@
-# Lightweight Multitasking AI Agent
+# Open-Source Local AI Agent
 
-A fully open-source, lightweight AI agent that runs locally without requiring any API keys. Built with Python, it supports multitasking and can perform various tasks including:
-
-- **File Operations**: Read, write, organize files
-- **Web Scraping**: Extract data from websites
-- **Data Analysis**: Process CSV, JSON, Excel files
-- **Code Execution**: Run Python code snippets safely
-- **System Commands**: Execute shell commands securely
-- **Text Processing**: Search, replace, analyze text
-- **Task Scheduling**: Run multiple tasks concurrently
+A lightweight, multitasking AI agent that uses **real local LLMs** (no API keys required).
 
 ## Features
 
-✅ **No API Keys Required** - Runs completely offline with local processing
-✅ **Lightweight** - Minimal dependencies, fast startup
-✅ **Multitasking** - Concurrent task execution with async support
-✅ **Portable** - Runs anywhere Python is available
-✅ **Extensible** - Easy to add new capabilities
-✅ **Secure** - Sandboxed code execution
+- ✅ **Real AI Model**: Uses local LLMs via Ollama (Llama 3.2, Mistral, Phi-3, etc.)
+- ✅ **No API Keys**: 100% local execution, no cloud dependencies
+- ✅ **Multitasking**: Concurrent task execution with thread pooling
+- ✅ **Portable**: Runs anywhere with Python 3.7+ and Ollama
+- ✅ **Tool Use**: AI can execute shell commands, read/write files, browse directories
+- ✅ **ReAct Architecture**: Reasoning + Acting loop for autonomous task completion
 
-## Quick Start
+## Prerequisites
 
+1. **Install Ollama**: https://ollama.com
+   ```bash
+   # Linux/Mac
+   curl -fsSL https://ollama.com/install.sh | sh
+   
+   # Windows: Download from ollama.com
+   ```
+
+2. **Pull a model**:
+   ```bash
+   ollama pull llama3.2
+   # Or any other model: mistral, phi3, gemma2, etc.
+   ```
+
+3. **Start Ollama**:
+   ```bash
+   ollama serve
+   ```
+
+4. **Install Python dependencies**:
+   ```bash
+   pip install requests
+   ```
+
+## Usage
+
+### Single Task
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Run the agent
-python agent.py
-
-# Or run with specific task
-python agent.py --task "analyze data.csv"
+python agent.py "List all Python files in this directory"
 ```
 
-## Usage Examples
-
-```python
-from agent import AIAgent
-
-# Initialize agent
-agent = AIAgent()
-
-# Single task
-result = agent.execute("List all Python files in current directory")
-
-# Multiple concurrent tasks
-tasks = [
-    "Count lines in README.md",
-    "Find all TODO comments in .py files",
-    "Create a backup of config files"
-]
-results = agent.execute_multiple(tasks)
-
-# Custom task with parameters
-result = agent.execute_task(
-    task_type="file_operation",
-    action="search",
-    pattern="*.py",
-    recursive=True
-)
+### Multiple Tasks (Multitasking)
+```bash
+python agent.py "Find all .txt files; Create a summary file; Count total lines"
 ```
 
-## Architecture
+### Demo Mode
+```bash
+python agent.py --demo
+```
 
-The agent uses a modular architecture:
-- **Task Router**: Routes tasks to appropriate handlers
-- **Task Handlers**: Specialized modules for different task types
-- **Executor**: Manages concurrent task execution
-- **Security Layer**: Validates and sanitizes inputs
+### Custom Model
+```bash
+python agent.py --model mistral "Your task here"
+```
+
+### Custom Ollama URL
+```bash
+python agent.py --url http://remote-server:11434 "Your task here"
+```
+
+## How It Works
+
+1. **ReAct Loop**: The agent follows a Reason-Act-Observe cycle
+2. **Tool Selection**: The LLM decides which tool to use based on the task
+3. **Execution**: Tools are executed safely with sanitization
+4. **Iteration**: Results are fed back to the LLM until task completion
+
+## Available Tools
+
+- `execute_shell`: Run system commands
+- `read_file`: Read file contents
+- `write_file`: Create/modify files
+- `list_directory`: Browse folders
+- `final_answer`: Return results to user
+
+## Security
+
+- Dangerous commands (`rm -rf /`, etc.) are blocked
+- Command timeout protection (30s)
+- File read limits (5000 chars)
 
 ## License
 
-MIT License - Free to use, modify, and distribute
+MIT License - Free for personal and commercial use

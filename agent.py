@@ -1,170 +1,248 @@
 #!/usr/bin/env python3
-"""Lightweight Multitasking AI Agent - No API Keys Required"""
+"""
+Open-Source Local AI Agent
+- Uses Real Local LLMs (via Ollama)
+- No API Keys Required
+- Multitasking Capable
+- Portable (Python Standard Lib + Requests)
+"""
 
-import asyncio, json, os, re, sys, glob, csv, hashlib
-from pathlib import Path
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
-from dataclasses import dataclass
+import os
+import sys
+import json
+import subprocess
+import threading
+import argparse
+import re
 from concurrent.futures import ThreadPoolExecutor
+from typing import List, Dict, Any, Optional
 
-@dataclass
-class TaskResult:
-    task_id: str
-    task_type: str
-    success: bool
-    result: Any
-    error: Optional[str] = None
-    execution_time: float = 0.0
+# Try to import requests, if not found, guide user
+try:
+    import requests
+except ImportError:
+    print("Error: 'requests' library not found.")
+    print("Please install it: pip install requests")
+    sys.exit(1)
 
-class SecurityValidator:
-    DANGEROUS_PATTERNS = [r"__import__", r"eval\s*\(", r"exec\s*\(", r"rm\s+-rf\s+/"]
-    
-    @classmethod
-    def is_safe_command(cls, command: str) -> tuple:
-        for pattern in cls.DANGEROUS_PATTERNS:
-            if re.search(pattern, command, re.IGNORECASE):
-                return False, f"Dangerous pattern: {pattern}"
-        return True, "OK"
-    
-    @classmethod
-    def sanitize_path(cls, path: str) -> str:
-        return os.path.normpath(os.path.abspath(path))
+class LocalAIAgent:
+    def __init__(self, model: str = "llama3.2", base_url: str = "http://localhost:11434"):
+        self.model = model
+        self.base_url = base_url
+        self.tools = self._define_tools()
+        self.history = []
 
-class FileOperationHandler:
-    def can_handle(self, task_type: str) -> bool:
-        return task_type in ["file_operation", "file", "files"]
-    
-    async def execute(self, action: str, path: str = None, pattern: str = None, **kwargs) -> TaskResult:
+    def _define_tools(self) -> List[Dict]:
+        """Define capabilities the AI can use."""
+        return [
+            {
+                "name": "execute_shell",
+                "description": "Execute a shell command safely. Use for file ops, system info, installing packages.",
+                "parameters": {"command": "string"}
+            },
+            {
+                "name": "read_file",
+                "description": "Read content of a file.",
+                "parameters": {"path": "string"}
+            },
+            {
+                "name": "write_file",
+                "description": "Write content to a file.",
+                "parameters": {"path": "string", "content": "string"}
+            },
+            {
+                "name": "list_directory",
+                "description": "List files in a directory.",
+                "parameters": {"path": "string"}
+            },
+            {
+                "name": "final_answer",
+                "description": "Provide the final result to the user.",
+                "parameters": {"answer": "string"}
+            }
+        ]
+
+    def _call_ollama(self, prompt: str) -> Optional[str]:
+        """Send prompt to local Ollama instance."""
+        url = f"{self.base_url}/api/generate"
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.7}
+        }
+        
         try:
-            result = None
-            if action == "list":
-                if pattern:
-                    files = glob.glob(pattern, recursive=True)
-                elif path:
-                    files = os.listdir(SecurityValidator.sanitize_path(path))
-                else:
-                    files = os.listdir(".")
-                result = {"files": files, "count": len(files)}
-            elif action == "count_lines":
-                safe_path = SecurityValidator.sanitize_path(path)
-                with open(safe_path, "r") as f:
-                    lines = sum(1 for _ in f)
-                result = {"lines": lines}
-            return TaskResult(task_id=kwargs.get("task_id", "x"), task_type="file_operation", success=True, result=result)
+            response = requests.post(url, json=payload, timeout=120)
+            response.raise_for_status()
+            return response.json().get("response")
+        except requests.exceptions.ConnectionError:
+            print("\n[ERROR] Could not connect to Ollama. Is it running? (ollama serve)")
+            return None
         except Exception as e:
-            return TaskResult(task_id=kwargs.get("task_id", "x"), task_type="file_operation", success=False, result=None, error=str(e))
+            print(f"\n[ERROR] Ollama request failed: {e}")
+            return None
 
-class SystemCommandHandler:
-    def can_handle(self, task_type: str) -> bool:
-        return task_type in ["system_command", "shell", "command"]
-    
-    async def execute(self, command: str, timeout: int = 30, **kwargs) -> TaskResult:
+    def _execute_tool(self, tool_name: str, args: Dict) -> str:
+        """Execute a specific tool based on AI decision."""
+        print(f"  🛠️  Executing: {tool_name}({args})")
+        
         try:
-            is_safe, msg = SecurityValidator.is_safe_command(command)
-            if not is_safe:
-                return TaskResult(task_id=kwargs.get("task_id", "x"), task_type="system_command", success=False, result=None, error=msg)
-            process = await asyncio.create_subprocess_shell(command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-            result = {"stdout": stdout.decode("utf-8"), "stderr": stderr.decode("utf-8"), "return_code": process.returncode}
-            return TaskResult(task_id=kwargs.get("task_id", "x"), task_type="system_command", success=process.returncode == 0, result=result)
+            if tool_name == "execute_shell":
+                cmd = args.get("command", "")
+                # Security: Basic sanitization
+                if any(bad in cmd for bad in ["rm -rf /", "sudo rm", "> /dev/sda"]):
+                    return "Error: Dangerous command blocked."
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+                return f"Stdout:\n{result.stdout}\nStderr:\n{result.stderr}"
+            
+            elif tool_name == "read_file":
+                path = args.get("path", "")
+                if not os.path.exists(path):
+                    return "Error: File not found."
+                with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                    return f.read()[:5000] # Limit output size
+            
+            elif tool_name == "write_file":
+                path = args.get("path", "")
+                content = args.get("content", "")
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(content)
+                return f"Successfully wrote to {path}"
+            
+            elif tool_name == "list_directory":
+                path = args.get("path", ".")
+                files = os.listdir(path)
+                return "\n".join(files[:50]) # Limit list
+            
+            elif tool_name == "final_answer":
+                return args.get("answer", "")
+            
+            else:
+                return f"Error: Unknown tool {tool_name}"
+                
         except Exception as e:
-            return TaskResult(task_id=kwargs.get("task_id", "x"), task_type="system_command", success=False, result=None, error=str(e))
+            return f"Error executing tool: {str(e)}"
 
-class AIAgent:
-    def __init__(self, max_workers: int = 4):
-        self.handlers = [FileOperationHandler(), SystemCommandHandler()]
-        self.max_workers = max_workers
-        self.task_history = []
-    
-    def _generate_task_id(self) -> str:
-        return hashlib.md5(datetime.now().isoformat().encode()).hexdigest()[:12]
-    
-    def _parse_natural_language(self, query: str) -> Dict[str, Any]:
-        q = query.lower()
-        if any(w in q for w in ["list", "show", "find files"]):
-            if ".py" in q or "python" in q:
-                return {"task_type": "file_operation", "action": "list", "pattern": "*.py"}
-            return {"task_type": "file_operation", "action": "list"}
-        if "count" in q and "line" in q:
-            match = re.search(r"in\s+([\w./\-]+)", q)
-            return {"task_type": "file_operation", "action": "count_lines", "path": match.group(1) if match else None}
-        return {"task_type": "system_command", "command": query}
-    
-    def _get_handler(self, task_type: str):
-        for h in self.handlers:
-            if h.can_handle(task_type):
-                return h
+    def _parse_action(self, response: str) -> Optional[Dict]:
+        """Parse JSON action from LLM response."""
+        # Look for JSON block
+        match = re.search(r'\{.*\}', response, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group())
+            except json.JSONDecodeError:
+                return None
         return None
-    
-    async def execute_async(self, task, **kwargs) -> TaskResult:
-        start = datetime.now()
-        task_id = self._generate_task_id()
-        task_dict = self._parse_natural_language(task) if isinstance(task, str) else task
-        task_dict["task_id"] = task_id
-        handler = self._get_handler(task_dict.get("task_type", "unknown"))
-        if handler:
-            result = await handler.execute(**task_dict)
-        else:
-            result = TaskResult(task_id=task_id, task_type="unknown", success=False, result=None, error="No handler")
-        result.execution_time = (datetime.now() - start).total_seconds()
-        self.task_history.append(result)
-        return result
-    
-    def execute(self, task, **kwargs) -> TaskResult:
-        return asyncio.run(self.execute_async(task, **kwargs))
-    
-    def execute_multiple(self, tasks: List, **kwargs) -> List[TaskResult]:
-        async def run():
-            sem = asyncio.Semaphore(self.max_workers)
-            async def limited(t):
-                async with sem:
-                    return await self.execute_async(t, **kwargs)
-            return await asyncio.gather(*[limited(t) for t in tasks], return_exceptions=True)
-        results = asyncio.run(run())
-        return [r if isinstance(r, TaskResult) else TaskResult("x", "x", False, None, str(r)) for r in results]
-    
-    def get_statistics(self) -> Dict:
-        if not self.task_history:
-            return {"total_tasks": 0}
-        successful = sum(1 for t in self.task_history if t.success)
-        return {"total_tasks": len(self.task_history), "successful": successful, "failed": len(self.task_history) - successful}
+
+    def run_task(self, task: str) -> str:
+        """Main ReAct loop: Reason -> Act -> Observe."""
+        print(f"\n🤖 Agent starting task: '{task}' (Model: {self.model})")
+        
+        system_prompt = f"""
+You are an autonomous AI agent running locally. You have access to these tools:
+{json.dumps(self.tools, indent=2)}
+
+Format your response as a JSON object to take action:
+{{
+    "thought": "Your reasoning here",
+    "action": "tool_name",
+    "action_input": {{ "param": "value" }}
+}}
+
+If you have the final answer, use action: "final_answer".
+Do not output markdown code blocks. Just raw JSON.
+User Task: {task}
+"""
+        
+        max_steps = 10
+        for step in range(max_steps):
+            print(f"\n--- Step {step + 1} ---")
+            
+            # Construct conversation history for context
+            full_prompt = system_prompt
+            if self.history:
+                full_prompt += "\n\nHistory:\n" + "\n".join(self.history[-6:]) # Last 6 turns
+            
+            response = self._call_ollama(full_prompt)
+            if not response:
+                return "Failed to get response from AI."
+            
+            print(f"🧠 AI Thought: {response[:100]}...")
+            
+            action_data = self._parse_action(response)
+            if not action_data:
+                # Fallback if AI talks too much without JSON
+                if "final answer" in response.lower():
+                    return response
+                self.history.append(f"AI: {response}")
+                continue
+            
+            action = action_data.get("action")
+            inputs = action_data.get("action_input", {})
+            
+            if action == "final_answer":
+                result = inputs.get("answer", "Task completed.")
+                print(f"\n✅ Final Answer: {result}")
+                return result
+            
+            # Execute tool
+            observation = self._execute_tool(action, inputs)
+            self.history.append(f"Thought: {action_data.get('thought')}")
+            self.history.append(f"Action: {action}, Input: {inputs}")
+            self.history.append(f"Observation: {observation}")
+            
+        return "Max steps reached without final answer."
+
+    def run_multitask(self, tasks: List[str]) -> List[str]:
+        """Run multiple tasks concurrently."""
+        results = []
+        print(f"\n🚀 Starting multitasking mode with {len(tasks)} tasks...")
+        
+        def worker(task):
+            return self.run_task(task)
+        
+        with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+            results = list(executor.map(worker, tasks))
+            
+        return results
 
 def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Lightweight AI Agent")
-    parser.add_argument("--task", "-t", type=str, help="Task to execute")
-    parser.add_argument("--demo", "-d", action="store_true", help="Run demo")
+    parser = argparse.ArgumentParser(description="Local Open-Source AI Agent")
+    parser.add_argument("task", nargs="*", help="Task(s) to perform")
+    parser.add_argument("--model", default="llama3.2", help="Ollama model name (default: llama3.2)")
+    parser.add_argument("--url", default="http://localhost:11434", help="Ollama API URL")
+    parser.add_argument("--demo", action="store_true", help="Run demo tasks")
+    
     args = parser.parse_args()
-    agent = AIAgent()
+    
+    agent = LocalAIAgent(model=args.model, base_url=args.url)
+    
     if args.demo:
-        print("Running demo...\n")
-        tasks = ["List all Python files", "Count lines in README.md", "Show directory"]
-        results = agent.execute_multiple(tasks)
-        for i, (t, r) in enumerate(zip(tasks, results), 1):
-            status = "OK" if r.success else "FAIL"
-            print(f"{i}. {t}: [{status}] ({r.execution_time:.2f}s)")
-            if r.result:
-                print(f"   Result: {json.dumps(r.result, default=str)[:150]}...")
-        print(f"\nStats: {agent.get_statistics()}")
+        tasks = [
+            "List the first 5 files in the current directory.",
+            "Create a file named 'test_agent.txt' with content 'Hello from AI'.",
+            "Tell me the current date using a shell command."
+        ]
+        results = agent.run_multitask(tasks)
+        print("\n--- Demo Results ---")
+        for i, res in enumerate(results):
+            print(f"Task {i+1}: {res}")
+            
     elif args.task:
-        r = agent.execute(args.task)
-        status = "OK" if r.success else "FAIL"
-        print(f"[{status}] {r.result if r.success else r.error}")
+        task_str = " ".join(args.task)
+        # Check if multiple tasks separated by semicolon
+        if ";" in task_str:
+            tasks = [t.strip() for t in task_str.split(";")]
+            results = agent.run_multitask(tasks)
+        else:
+            result = agent.run_task(task_str)
+            print(f"\nResult: {result}")
     else:
-        print("Interactive mode. Type 'quit' to exit.")
-        while True:
-            try:
-                inp = input("> ").strip()
-                if inp.lower() in ["quit", "exit"]:
-                    break
-                if inp:
-                    r = agent.execute(inp)
-                    status = "OK" if r.success else "FAIL"
-                    output = json.dumps(r.result, default=str, indent=2) if r.success else r.error
-                    print(f"[{status}] {output}")
-            except (KeyboardInterrupt, EOFError):
-                break
+        print("Usage: python agent.py 'your task here'")
+        print("       python agent.py --demo")
+        print("\nMake sure Ollama is running: ollama serve")
 
 if __name__ == "__main__":
     main()
