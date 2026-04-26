@@ -1,0 +1,33 @@
+# Lightweight Multitasking AI Agent - Dependencies
+# All dependencies are optional and only needed for specific features
+
+# Core dependencies (already included in Python standard library)
+# - asyncio: Async task execution
+# - json: Data serialization
+# - glob: File pattern matching
+# - csv: CSV file handling
+# - hashlib: Security hashing
+# - pathlib: Path operations
+# - re: Regular expressions
+# - subprocess: System command execution
+# - concurrent.futures: Thread pool execution
+
+# Optional dependencies for extended functionality
+# Uncomment only what you need:
+
+# For web scraping capabilities
+# requests>=2.28.0
+# beautifulsoup4>=4.11.0
+
+# For advanced data analysis
+# pandas>=1.5.0
+# numpy>=1.23.0
+
+# For Excel file support
+# openpyxl>=3.0.0
+
+# For PDF processing
+# PyPDF2>=3.0.0
+
+# Note: This agent is designed to work with zero external dependencies
+# All core features use only Python standard library
